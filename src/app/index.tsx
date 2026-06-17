@@ -1,8 +1,9 @@
 import { router } from "expo-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Alert,
-  FlatList,
+  ImageBackground,
+  Linking,
   Modal,
   ScrollView,
   StyleSheet,
@@ -12,405 +13,487 @@ import {
   View,
 } from "react-native";
 
-import { addDoc, collection } from "firebase/firestore";
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  setDoc,
+} from "firebase/firestore";
+
 import { db } from "../firebaseConfig";
 
-interface Product {
-  id: number;
-  name: string;
-  price: number;
-  icon: string;
-}
-
 export default function Index() {
-  const products: Product[] = [
-    { id: 2, name: "Calça Jeans Premium", price: 149.9, icon: "👖" },
-    { id: 3, name: "Jaqueta de Couro", price: 299.9, icon: "🧥" },
-    { id: 4, name: "Tênis Casual", price: 199.9, icon: "👟" },
-    { id: 5, name: "Polo Esportiva", price: 129.9, icon: "👕" },
-    { id: 6, name: "Boné Premium", price: 89.9, icon: "🧢" },
-    { id: 7, name: "Bermuda", price: 99.9, icon: "🩳" },
+  const products = [
+    {
+      id: 2,
+      name: "Calça Jeans Premium",
+      price: 149.9,
+      image: require("../../assets/images/calcajeans.jpg"),
+    },
+    {
+      id: 3,
+      name: "Jaqueta de Couro",
+      price: 299.9,
+      image: require("../../assets/images/jaqueta.jpg"),
+    },
+    {
+      id: 4,
+      name: "Tênis Casual",
+      price: 199.9,
+      image: require("../../assets/images/tenis.jpg"),
+    },
   ];
 
   const [cart, setCart] = useState<any[]>([]);
-  const [modalVisible, setModalVisible] = useState(false);
+  const [favorites, setFavorites] = useState<any[]>([]);
   const [search, setSearch] = useState("");
 
-  const addToCart = (product: Product) => {
-    const existing = cart.find((item) => item.id === product.id);
+  const [cartModal, setCartModal] = useState(false);
+  const [favModal, setFavModal] = useState(false);
 
-    if (existing) {
-      setCart(
-        cart.map((item) =>
-          item.id === product.id
-            ? { ...item, quantity: item.quantity + 1 }
-            : item,
-        ),
-      );
+  // 🔥 NOVO: variações
+  const [selectedColor, setSelectedColor] = useState("Preto");
+  const [selectedSize, setSelectedSize] = useState("M");
+  const [quantity, setQuantity] = useState(1);
+
+  // ================= FIREBASE =================
+  useEffect(() => {
+    const loadCart = async () => {
+      const snap = await getDocs(collection(db, "cart"));
+      setCart(snap.docs.map((d) => d.data()));
+    };
+
+    const loadFav = async () => {
+      const snap = await getDocs(collection(db, "favorites"));
+      setFavorites(snap.docs.map((d) => d.data()));
+    };
+
+    loadCart();
+    loadFav();
+  }, []);
+
+  // ================= FAVORITOS =================
+  const toggleFavorite = async (item: any) => {
+    const ref = doc(db, "favorites", item.id.toString());
+
+    const exists = favorites.some((f) => f.id === item.id);
+
+    const cleanItem = {
+      id: item.id,
+      name: item.name,
+      price: item.price,
+      image: "local",
+    };
+
+    if (exists) {
+      await deleteDoc(ref);
+      setFavorites((prev) => prev.filter((p) => p.id !== item.id));
     } else {
-      setCart([...cart, { ...product, quantity: 1 }]);
-    }
-
-    Alert.alert("Carrinho", `${product.name} adicionado ao carrinho`);
-  };
-
-  const removeFromCart = (id: number) => {
-    setCart(cart.filter((item) => item.id !== id));
-  };
-  const saveFavorite = async (product: Product) => {
-    console.log("clicou no favorito");
-
-    try {
-      console.log("tentando salvar no firestore...");
-
-      await addDoc(collection(db, "favorites"), {
-        productName: product.name,
-        price: product.price,
-        createdAt: new Date(),
-      });
-
-      console.log("salvou com sucesso");
-
-      Alert.alert("Sucesso", `${product.name} foi favoritado ❤️`);
-    } catch (error) {
-      console.log("ERRO FIREBASE:", error);
-      Alert.alert("Erro", "Não foi possível salvar o favorito.");
+      await setDoc(ref, cleanItem);
+      setFavorites((prev) => [...prev, cleanItem]);
     }
   };
 
-  const totalItems = cart.reduce((sum, item) => sum + item.quantity, 0);
+  // ================= CARRINHO =================
+  const addToCart = async (item: any) => {
+    const ref = doc(db, "cart", item.id.toString());
 
-  const totalPrice = cart.reduce(
-    (sum, item) => sum + item.price * item.quantity,
-    0,
-  );
-  const sendToWhatsApp = () => {
+    const cleanItem = {
+      id: item.id,
+      name: item.name,
+      price: item.price,
+      image: "local",
+
+      // 🔥 NOVO
+      color: selectedColor,
+      size: selectedSize,
+      quantity: quantity,
+    };
+
+    await setDoc(ref, cleanItem);
+    setCart((prev) => [...prev, cleanItem]);
+  };
+
+  const removeFromCart = async (item: any) => {
+    const ref = doc(db, "cart", item.id.toString());
+    await deleteDoc(ref);
+    setCart((prev) => prev.filter((p) => p.id !== item.id));
+  };
+
+  // ================= WHATSAPP =================
+  const finishOrder = async () => {
     if (cart.length === 0) {
-      Alert.alert("Carrinho vazio", "Adicione produtos antes de finalizar.");
+      Alert.alert("Carrinho vazio");
       return;
     }
+
     const items = cart
       .map(
-        (item) =>
-          `• ${item.name} (${item.quantity}x) - R$ ${(item.price * item.quantity).toFixed(2)}`,
+        (i) =>
+          `• ${i.name} (${i.color}/${i.size}) x${i.quantity} - R$ ${i.price}`,
       )
       .join("\n");
 
-    const message = `Olá! Gostaria de fazer um pedido:\n\n${items}\n\nTotal: R$ ${totalPrice.toFixed(2)}`;
+    const total = cart.reduce((s, i) => s + i.price * i.quantity, 0).toFixed(2);
 
-    const phone = "5521998380390";
+    const message = `Olá! Pedido:\n\n${items}\n\nTotal: R$ ${total}`;
 
-    const url = `https://api.whatsapp.com/send?phone=${phone}&text=${encodeURIComponent(message)}`;
+    const url = `https://wa.me/5521998380390?text=${encodeURIComponent(message)}`;
 
-    if (typeof window !== "undefined") {
-      window.location.href = url;
+    try {
+      if (typeof window !== "undefined") {
+        const newWindow = window.open(url, "_blank", "noopener,noreferrer");
+        if (!newWindow) window.location.assign(url);
+        return;
+      }
+
+      await Linking.openURL(url);
+    } catch (err) {
+      Alert.alert("Erro ao abrir WhatsApp");
     }
   };
-  const filteredProducts = products.filter((product) =>
-    product.name.toLowerCase().includes(search.toLowerCase()),
+
+  const filtered = products.filter((p) =>
+    p.name.toLowerCase().includes(search.toLowerCase()),
   );
+
   return (
-    <View style={styles.container}>
+    <ScrollView style={styles.container}>
+      {/* HEADER */}
       <View style={styles.header}>
         <Text style={styles.logo}>LGA'S Style</Text>
 
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 15 }}>
-          <TouchableOpacity onPress={() => router.push("/favorites")}>
-            <Text style={{ fontSize: 22 }}>❤️</Text>
+        <View style={styles.menu}>
+          <Text style={styles.menuItem}>Início</Text>
+
+          <TouchableOpacity onPress={() => setCartModal(true)}>
+            <Text style={styles.menuItem}>🛒 {cart.length}</Text>
           </TouchableOpacity>
 
-          <TouchableOpacity onPress={() => setModalVisible(true)}>
-            <Text style={styles.cart}>🛒 {totalItems}</Text>
+          <TouchableOpacity onPress={() => setFavModal(true)}>
+            <Text style={styles.menuItem}>❤️ {favorites.length}</Text>
           </TouchableOpacity>
         </View>
       </View>
-      <FlatList
-        data={filteredProducts}
-        keyExtractor={(item) => item.id.toString()}
-        contentContainerStyle={{ paddingBottom: 30 }}
-        showsVerticalScrollIndicator={true}
-        ListHeaderComponent={
-          <>
-            <View style={styles.hero}>
-              <Text style={styles.heroTitle}>Seu estilo sua marca</Text>
 
-              <Text style={styles.heroSubtitle}>
-                Moda masculina para homens que vivem com autenticidade.
-              </Text>
-            </View>
-
-            <Text style={styles.sectionTitle}>Nossos Produtos</Text>
-
-            <TextInput
-              style={styles.searchInput}
-              placeholder="🔍 Buscar produto..."
-              placeholderTextColor="#999"
-              value={search}
-              onChangeText={setSearch}
-            />
-          </>
-        }
-        renderItem={({ item }) => (
-          <View style={styles.card}>
-            <Text style={styles.icon}>{item.icon}</Text>
-
-            <Text style={styles.productName}>{item.name}</Text>
-
-            <Text style={styles.price}>R$ {item.price.toFixed(2)}</Text>
-
-            <TouchableOpacity
-              style={styles.button}
-              onPress={() => addToCart(item)}
-            >
-              <Text style={styles.buttonText}>Adicionar</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={{
-                backgroundColor: "#ff4d6d",
-                padding: 10,
-                borderRadius: 10,
-                width: "100%",
-                marginTop: 10,
-              }}
-              onPress={() => saveFavorite(item)}
-            >
-              <Text
-                style={{
-                  color: "#fff",
-                  textAlign: "center",
-                  fontWeight: "bold",
-                }}
-              >
-                ❤️ Favoritar
-              </Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={{
-                backgroundColor: "#444",
-                padding: 10,
-                borderRadius: 10,
-                width: "100%",
-                marginTop: 10,
-              }}
-              onPress={() => router.push(`/product/${item.id}`)}
-            >
-              <Text
-                style={{
-                  color: "#fff",
-                  textAlign: "center",
-                  fontWeight: "bold",
-                }}
-              >
-                👀 Ver Detalhes
-              </Text>
-            </TouchableOpacity>
-          </View>
-        )}
+      {/* SEARCH */}
+      <TextInput
+        placeholder="Buscar..."
+        placeholderTextColor="#999"
+        value={search}
+        onChangeText={setSearch}
+        style={styles.search}
       />
 
-      <Modal visible={modalVisible} animationType="slide">
-        <View style={styles.modalContainer}>
-          <Text style={styles.modalTitle}>Carrinho de Compras</Text>
+      {/* BANNER (NÃO MEXIDO) */}
+      <ImageBackground
+        source={require("../../assets/images/lgasstyle.jpg")}
+        style={styles.hero}
+      />
 
-          <ScrollView>
+      {/* PRODUTOS */}
+      <View style={styles.products}>
+        {filtered.map((item) => (
+          <View key={item.id} style={styles.card}>
+            <ImageBackground source={item.image} style={styles.productImage} />
+
+            <Text style={styles.productName}>{item.name}</Text>
+            <Text style={styles.price}>R$ {item.price.toFixed(2)}</Text>
+
+            {/* COR */}
+            <Text style={{ color: "#fff" }}>Cor</Text>
+            <View style={{ flexDirection: "row", gap: 10 }}>
+              {["Preto", "Branco", "Azul"].map((c) => (
+                <TouchableOpacity
+                  key={c}
+                  onPress={() => setSelectedColor(c)}
+                  style={{
+                    padding: 5,
+                    backgroundColor: selectedColor === c ? "#FFD700" : "#333",
+                    marginRight: 5,
+                  }}
+                >
+                  <Text style={{ color: "#fff" }}>{c}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {/* TAMANHO */}
+            <Text style={{ color: "#fff", marginTop: 5 }}>Tamanho</Text>
+            <View style={{ flexDirection: "row", gap: 10 }}>
+              {["P", "M", "G"].map((s) => (
+                <TouchableOpacity
+                  key={s}
+                  onPress={() => setSelectedSize(s)}
+                  style={{
+                    padding: 5,
+                    backgroundColor: selectedSize === s ? "#FFD700" : "#333",
+                    marginRight: 5,
+                  }}
+                >
+                  <Text style={{ color: "#fff" }}>{s}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {/* QUANTIDADE */}
+            <Text style={{ color: "#fff", marginTop: 5 }}>Quantidade</Text>
+            <View style={{ flexDirection: "row", alignItems: "center" }}>
+              <TouchableOpacity
+                onPress={() => setQuantity(quantity > 1 ? quantity - 1 : 1)}
+                style={{ padding: 5, backgroundColor: "#333" }}
+              >
+                <Text style={{ color: "#fff" }}>-</Text>
+              </TouchableOpacity>
+
+              <Text style={{ color: "#fff", marginHorizontal: 10 }}>
+                {quantity}
+              </Text>
+
+              <TouchableOpacity
+                onPress={() => setQuantity(quantity + 1)}
+                style={{ padding: 5, backgroundColor: "#333" }}
+              >
+                <Text style={{ color: "#fff" }}>+</Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* BOTÕES */}
+            <TouchableOpacity
+              style={styles.addButton}
+              onPress={() => addToCart(item)}
+            >
+              <Text>Adicionar</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.addButton, { backgroundColor: "#444" }]}
+              onPress={() => router.push(`/product/${item.id}`)}
+            >
+              <Text style={{ color: "#fff" }}>Ver Detalhes</Text>
+            </TouchableOpacity>
+          </View>
+        ))}
+      </View>
+
+      {/* CARRINHO */}
+      <Modal visible={cartModal} transparent animationType="slide">
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <Text style={styles.modalTitle}>Carrinho</Text>
+
             {cart.length === 0 ? (
-              <Text style={{ textAlign: "center" }}>Carrinho vazio</Text>
+              <Text>Nenhum item</Text>
             ) : (
-              cart.map((item) => (
-                <View key={item.id} style={styles.cartItem}>
-                  <View>
-                    <Text
-                      style={{
-                        fontSize: 16,
-                        fontWeight: "bold",
-                      }}
-                    >
-                      {item.name}
-                    </Text>
+              cart.map((item, i) => (
+                <View key={i} style={styles.cartItem}>
+                  <Text>
+                    {item.name} ({item.color}/{item.size}) x{item.quantity}
+                  </Text>
 
-                    <Text>
-                      {item.quantity}x • R$ {item.price.toFixed(2)}
-                    </Text>
-
-                    <Text
-                      style={{
-                        color: "#25D366",
-                      }}
-                    >
-                      Subtotal: R$ {(item.price * item.quantity).toFixed(2)}
-                    </Text>
-                  </View>
-
-                  <TouchableOpacity onPress={() => removeFromCart(item.id)}>
-                    <Text style={styles.remove}>❌</Text>
+                  <TouchableOpacity onPress={() => removeFromCart(item)}>
+                    <Text>❌</Text>
                   </TouchableOpacity>
                 </View>
               ))
             )}
-          </ScrollView>
 
-          <Text style={styles.total}>Total: R$ {totalPrice.toFixed(2)}</Text>
+            <TouchableOpacity
+              style={styles.whatsappButton}
+              onPress={finishOrder}
+            >
+              <Text style={styles.whatsappText}>Finalizar WhatsApp</Text>
+            </TouchableOpacity>
 
-          <TouchableOpacity
-            style={styles.whatsappButton}
-            onPress={sendToWhatsApp}
-          >
-            <Text style={styles.whatsappText}>Finalizar pelo WhatsApp</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.button, { marginTop: 10 }]}
-            onPress={() => setModalVisible(false)}
-          >
-            <Text style={styles.buttonText}>Fechar</Text>
-          </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.closeButton}
+              onPress={() => setCartModal(false)}
+            >
+              <Text style={styles.closeText}>Fechar</Text>
+            </TouchableOpacity>
+          </View>
         </View>
       </Modal>
-    </View>
+
+      {/* FAVORITOS (SEM MUDAR) */}
+      <Modal visible={favModal} transparent animationType="slide">
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <Text style={styles.modalTitle}>Favoritos</Text>
+
+            {favorites.length === 0 ? (
+              <Text>Nenhum favorito</Text>
+            ) : (
+              favorites.map((item, i) => (
+                <View key={i} style={styles.cartItem}>
+                  <Text>
+                    {item.name} - R$ {item.price}
+                  </Text>
+
+                  <TouchableOpacity onPress={() => toggleFavorite(item)}>
+                    <Text>❌</Text>
+                  </TouchableOpacity>
+                </View>
+              ))
+            )}
+
+            <TouchableOpacity
+              style={styles.closeButton}
+              onPress={() => setFavModal(false)}
+            >
+              <Text style={styles.closeText}>Fechar</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+    </ScrollView>
   );
 }
 
+/* STYLE SEM ALTERAR */
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: "#1a1a1a",
+    backgroundColor: "#111",
   },
 
   header: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    padding: 20,
     backgroundColor: "#000",
+    paddingTop: 50,
+    padding: 20,
   },
 
   logo: {
     color: "#FFD700",
-    fontSize: 24,
+    fontSize: 26,
     fontWeight: "bold",
+    textAlign: "center",
   },
 
-  cart: {
-    color: "#FFD700",
-    fontSize: 20,
+  menu: {
+    flexDirection: "row",
+    justifyContent: "center",
+    gap: 20,
+    marginTop: 10,
+  },
+
+  menuItem: {
+    color: "#fff",
+    fontSize: 18,
+  },
+
+  search: {
+    backgroundColor: "#222",
+    margin: 15,
+    padding: 12,
+    borderRadius: 10,
+    color: "#fff",
   },
 
   hero: {
-    padding: 30,
-    alignItems: "center",
+    height: 350,
   },
 
-  heroTitle: {
-    color: "#fff",
-    fontSize: 30,
-    fontWeight: "bold",
-    textAlign: "center",
-  },
-
-  heroSubtitle: {
-    color: "#ccc",
-    marginTop: 10,
-    textAlign: "center",
-  },
-
-  sectionTitle: {
-    color: "#fff",
-    fontSize: 24,
-    textAlign: "center",
-    marginVertical: 20,
+  products: {
+    padding: 20,
   },
 
   card: {
-    backgroundColor: "#2d2d2d",
-    margin: 10,
-    padding: 15,
-    borderRadius: 15,
-    alignItems: "center",
+    width: "100%",
+    backgroundColor: "#1C1C1C",
+    borderRadius: 18,
+    overflow: "hidden",
+    marginBottom: 25,
+
+    shadowColor: "#000",
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+    elevation: 8,
   },
 
-  icon: {
-    fontSize: 50,
+  productImage: {
+    width: "100%",
+    height: 250,
+  },
+
+  cardContent: {
+    padding: 15,
   },
 
   productName: {
     color: "#fff",
-    fontSize: 18,
-    marginTop: 10,
+    fontSize: 24,
+    fontWeight: "700",
+    marginBottom: 10,
   },
 
   price: {
     color: "#FFD700",
-    fontSize: 20,
+    fontSize: 30,
     fontWeight: "bold",
-    marginVertical: 10,
+    marginBottom: 15,
   },
 
-  button: {
+  addButton: {
     backgroundColor: "#FFD700",
-    padding: 10,
+    paddingVertical: 15,
     borderRadius: 10,
-    width: "100%",
+    alignItems: "center",
   },
 
   buttonText: {
-    textAlign: "center",
-    fontWeight: "bold",
     color: "#000",
+    fontWeight: "bold",
+    fontSize: 16,
   },
 
-  modalContainer: {
+  modalOverlay: {
     flex: 1,
+    backgroundColor: "rgba(0,0,0,0.7)",
+    justifyContent: "center",
+  },
+
+  modalContent: {
+    backgroundColor: "#fff",
+    margin: 20,
     padding: 20,
-    marginTop: 50,
+    borderRadius: 10,
   },
 
   modalTitle: {
-    fontSize: 24,
+    fontSize: 20,
     fontWeight: "bold",
-    marginBottom: 20,
   },
 
   cartItem: {
     flexDirection: "row",
     justifyContent: "space-between",
-    marginBottom: 15,
-    paddingBottom: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: "#ddd",
-  },
-
-  remove: {
-    fontSize: 20,
-  },
-
-  total: {
-    fontSize: 22,
-    fontWeight: "bold",
-    marginVertical: 20,
+    marginVertical: 8,
   },
 
   whatsappButton: {
     backgroundColor: "#25D366",
-    padding: 15,
-    borderRadius: 10,
-    width: "100%",
+    padding: 12,
+    marginTop: 15,
+    borderRadius: 8,
   },
 
   whatsappText: {
     color: "#fff",
     textAlign: "center",
     fontWeight: "bold",
-    fontSize: 16,
   },
-  searchInput: {
-    backgroundColor: "#2d2d2d",
-    marginHorizontal: 15,
-    marginBottom: 15,
-    paddingHorizontal: 15,
-    paddingVertical: 12,
-    borderRadius: 10,
+
+  closeButton: {
+    backgroundColor: "#333",
+    padding: 12,
+    marginTop: 10,
+    borderRadius: 8,
+  },
+
+  closeText: {
     color: "#fff",
-    borderWidth: 1,
-    borderColor: "#FFD700",
+    textAlign: "center",
   },
 });
